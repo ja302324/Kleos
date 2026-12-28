@@ -1,6 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-
-const WS_URL = 'ws://127.0.0.1:8000/ws/voice';
+import { VOICE_URL } from '../services/kleosApi';
 
 // AudioWorklet processor — converts Float32 mic input to Int16 PCM for Deepgram
 const WORKLET_CODE = `
@@ -90,11 +89,14 @@ export function useKleosVoice({ onRoute, onOrbStateChange, onBriefFill }) {
     useEffect(() => {
         let active = true;
         let reconnectTimer;
+        let retryDelay = 2000;
 
         function connect() {
             if (!active) return;
-            const ws = new WebSocket(WS_URL);
+            const ws = new WebSocket(VOICE_URL);
             wsRef.current = ws;
+
+            ws.onopen = () => { retryDelay = 2000; };
 
             ws.onmessage = (event) => {
                 const msg = JSON.parse(event.data);
@@ -126,7 +128,9 @@ export function useKleosVoice({ onRoute, onOrbStateChange, onBriefFill }) {
             };
 
             ws.onclose = () => {
-                if (active) reconnectTimer = setTimeout(connect, 2000);
+                if (!active) return;
+                reconnectTimer = setTimeout(connect, retryDelay);
+                retryDelay = Math.min(retryDelay * 2, 30000);
             };
 
             ws.onerror = () => ws.close();
