@@ -11,7 +11,7 @@ function warmColor(norm, alpha) {
 }
 
 function buildGeodesic() {
-    const verts = [], edges = [];
+    const verts = [], edges = [], seen = new Set();
     const phi = (1 + Math.sqrt(5)) / 2;
     [[-1,phi,0],[1,phi,0],[-1,-phi,0],[1,-phi,0],[0,-1,phi],[0,1,phi],[0,-1,-phi],[0,1,-phi],[phi,0,-1],[phi,0,1],[-phi,0,-1],[-phi,0,1]].forEach(v => {
         const l = Math.sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
@@ -20,7 +20,7 @@ function buildGeodesic() {
     function addFace(v0, v1, v2, depth) {
         if (depth === 0) {
             const key = (a, b) => `${Math.min(a,b)}-${Math.max(a,b)}`;
-            const addEdge = (a, b) => { const k = key(a, b); if (!edges.find(e => e.k === k)) edges.push({a, b, k}); };
+            const addEdge = (a, b) => { const k = key(a, b); if (!seen.has(k)) { seen.add(k); edges.push({ a, b, z: 0 }); } };
             addEdge(v0, v1); addEdge(v1, v2); addEdge(v2, v0); return;
         }
         const mid = (a, b) => {
@@ -35,6 +35,10 @@ function buildGeodesic() {
     [[0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],[1,5,9],[5,11,4],[11,10,2],[10,7,6],[7,1,8],[3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],[4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1]].forEach(f => addFace(f[0],f[1],f[2],3));
     return { verts, edges };
 }
+
+// Built once and shared: every orb uses the same shape.
+let geodesic;
+const getGeodesic = () => (geodesic ??= buildGeodesic());
 
 // state: 'idle' | 'listening' | 'speaking'
 export default function KleosOrb({ size = 340, state = 'idle', analyser = null }) {
@@ -54,7 +58,8 @@ export default function KleosOrb({ size = 340, state = 'idle', analyser = null }
         const canvas = canvasRef.current;
         const wrap = wrapRef.current;
         const ctx = canvas.getContext('2d');
-        const { verts: geoVerts, edges: geoEdges } = buildGeodesic();
+        const { verts: geoVerts, edges } = getGeodesic();
+        const geoEdges = edges.map(e => ({ ...e })); // each orb sorts its own copy
 
         let W, H, cx, cy, SPHERE_R;
 
@@ -146,16 +151,16 @@ export default function KleosOrb({ size = 340, state = 'idle', analyser = null }
 
             ctx.globalCompositeOperation = 'source-over';
             const projected = geoVerts.map(v => project(v, rotY, 0.28));
-            [...geoEdges]
-                .sort((a, b) => ((projected[a.a][2] + projected[a.b][2]) / 2) - ((projected[b.a][2] + projected[b.b][2]) / 2))
-                .forEach(e => {
-                    const pa = projected[e.a], pb = projected[e.b];
-                    const avgZ = (pa[2] + pb[2]) / 2;
-                    const depthFade = (avgZ + 1) / 2;
-                    ctx.beginPath(); ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]);
-                    ctx.strokeStyle = warmColor(depthFade, 0.1 + 0.6 * depthFade);
-                    ctx.lineWidth = 0.5 + depthFade * 0.8; ctx.stroke();
-                });
+            // Sorted in place: the order barely changes between frames, so each sort is cheap.
+            for (const e of geoEdges) e.z = (projected[e.a][2] + projected[e.b][2]) / 2;
+            geoEdges.sort((a, b) => a.z - b.z);
+            for (const e of geoEdges) {
+                const pa = projected[e.a], pb = projected[e.b];
+                const depthFade = (e.z + 1) / 2;
+                ctx.beginPath(); ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]);
+                ctx.strokeStyle = warmColor(depthFade, 0.1 + 0.6 * depthFade);
+                ctx.lineWidth = 0.5 + depthFade * 0.8; ctx.stroke();
+            }
 
             ctx.globalCompositeOperation = 'screen';
             const ringRadius = SPHERE_R * (1 + bass * 0.12);

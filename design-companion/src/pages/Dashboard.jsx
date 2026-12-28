@@ -413,36 +413,6 @@ const panelStyles = {
         fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
         transition: 'border-color 0.2s, color 0.2s',
     },
-    directionCard: {
-        background: 'rgba(255,255,255,0.03)',
-        border: '1px solid rgba(255,150,60,0.12)',
-        borderRadius: '14px',
-        padding: '20px',
-    },
-    directionName: {
-        color: '#fff',
-        fontFamily: 'Varoste, sans-serif',
-        fontSize: '16px',
-        letterSpacing: '0.5px',
-        marginBottom: '8px',
-        fontWeight: 'normal',
-    },
-    directionDesc: {
-        color: 'rgba(255,200,150,0.55)',
-        fontSize: '13px',
-        lineHeight: 1.7,
-        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-    },
-    keyword: {
-        background: 'rgba(255,140,66,0.08)',
-        border: '1px solid rgba(255,140,66,0.18)',
-        color: 'rgba(255,180,100,0.7)',
-        fontSize: '10px',
-        padding: '3px 10px',
-        borderRadius: '20px',
-        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-        letterSpacing: '0.5px',
-    },
 };
 
 // ─── Dashboard ────────────────────────────────────────────────────────────────

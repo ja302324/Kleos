@@ -1,4 +1,6 @@
-const BASE_URL = 'http://127.0.0.1:8000';
+// Set VITE_API_URL to the deployed backend; without it the app uses the local one.
+export const BASE_URL = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+export const VOICE_URL = `${BASE_URL.replace(/^http/, 'ws')}/ws/voice`;
 
 export async function generateDesignBrief(projectType, brief) {
     const response = await fetch(`${BASE_URL}/api/design-brief`, {
@@ -22,28 +24,4 @@ export async function generateBrief(projectName, text) {
     }
 
     return response.json();
-}
-
-export async function chatWithKleos(text) {
-    const response = await fetch(`${BASE_URL}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-    });
-    if (!response.ok) throw new Error('Chat failed');
-    const { reply } = await response.json();
-    return reply;
-}
-
-export async function speakText(text) {
-    const response = await fetch(`${BASE_URL}/api/speak`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-    });
-
-    if (!response.ok) throw new Error('TTS failed');
-
-    const { audio } = await response.json();
-    return audio; // base64 encoded mp3
 }
