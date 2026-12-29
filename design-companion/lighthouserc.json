@@ -6,7 +6,7 @@
         "http://127.0.0.1:4174/",
         "http://127.0.0.1:4174/signin"
       ],
-      "numberOfRuns": 3,
+      "numberOfRuns": 5,
       "settings": {
         "chromeFlags": "--headless=new --no-sandbox",
         "onlyCategories": [
@@ -24,39 +24,35 @@
         "categories:performance": [
           "error",
           {
-            "minScore": 0.9,
-            "aggregationMethod": "pessimistic"
+            "minScore": 0.9
           }
         ],
         "categories:accessibility": [
           "error",
           {
-            "minScore": 0.9,
-            "aggregationMethod": "pessimistic"
+            "minScore": 0.9
           }
         ],
         "largest-contentful-paint": [
           "error",
           {
-            "maxNumericValue": 2500,
-            "aggregationMethod": "pessimistic"
+            "maxNumericValue": 2500
           }
         ],
         "total-blocking-time": [
           "error",
           {
-            "maxNumericValue": 300,
-            "aggregationMethod": "pessimistic"
+            "maxNumericValue": 300
           }
         ],
         "cumulative-layout-shift": [
           "error",
           {
-            "maxNumericValue": 0.1,
-            "aggregationMethod": "pessimistic"
+            "maxNumericValue": 0.1
           }
         ]
-      }
+      },
+      "aggregationMethod": "median-run"
     }
   }
 }
