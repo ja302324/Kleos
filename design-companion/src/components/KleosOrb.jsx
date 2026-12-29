@@ -11,7 +11,7 @@ function warmColor(norm, alpha) {
 }
 
 function buildGeodesic() {
-    const verts = [], edges = [], seen = new Set();
+    const verts = [], edges = new Map(), ids = new Map();
     const phi = (1 + Math.sqrt(5)) / 2;
     [[-1,phi,0],[1,phi,0],[-1,-phi,0],[1,-phi,0],[0,-1,phi],[0,1,phi],[0,-1,-phi],[0,1,-phi],[phi,0,-1],[phi,0,1],[-phi,0,-1],[-phi,0,1]].forEach(v => {
         const l = Math.sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
@@ -19,22 +19,39 @@ function buildGeodesic() {
     });
     function addFace(v0, v1, v2, depth) {
         if (depth === 0) {
-            const key = (a, b) => `${Math.min(a,b)}-${Math.max(a,b)}`;
-            const addEdge = (a, b) => { const k = key(a, b); if (!seen.has(k)) { seen.add(k); edges.push({ a, b, z: 0 }); } };
+            // An edge shared by two larger faces has two layers, which makes it brighter.
+            const addEdge = (a, b) => {
+                const k = `${Math.min(a, b)}-${Math.max(a, b)}`;
+                const edge = edges.get(k);
+                if (edge) edge.layers++;
+                else edges.set(k, { a, b, layers: 1 });
+            };
             addEdge(v0, v1); addEdge(v1, v2); addEdge(v2, v0); return;
         }
         const mid = (a, b) => {
             const v = [(verts[a][0]+verts[b][0])/2, (verts[a][1]+verts[b][1])/2, (verts[a][2]+verts[b][2])/2];
             const len = Math.sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
-            verts.push([v[0]/len, v[1]/len, v[2]/len]); return verts.length - 1;
+            const point = [v[0]/len, v[1]/len, v[2]/len];
+            const id = point.map(n => Math.round(n * 1e6)).join();
+            if (!ids.has(id)) { ids.set(id, verts.length); verts.push(point); }
+            return ids.get(id);
         };
         const m01 = mid(v0,v1), m12 = mid(v1,v2), m20 = mid(v2,v0);
         addFace(v0,m01,m20,depth-1); addFace(m01,v1,m12,depth-1);
-        addFace(m20,m12,v2,depth-1); addFace(m01,m12,m20,depth-1);
+        addFace(m20,m12,v2,depth-1); if (depth > 1) addFace(m01,m12,m20,depth-1); // at the last level its edges are already drawn
     }
     [[0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],[1,5,9],[5,11,4],[11,10,2],[10,7,6],[7,1,8],[3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],[4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1]].forEach(f => addFace(f[0],f[1],f[2],3));
-    return { verts, edges };
+    return { verts, edges: [...edges.values()] };
 }
+
+// Edges are drawn in batches of similar depth: far fewer canvas calls than one per edge.
+const DEPTH_STEPS = 32;
+const depthStyle = (step, layers) => {
+    const depth = (step + 0.5) / DEPTH_STEPS;
+    const alpha = 1 - (1 - (0.1 + 0.6 * depth)) ** layers;
+    return { color: warmColor(depth, alpha), width: 0.5 + depth * 0.8 };
+};
+const DEPTH_STYLES = Array.from({ length: DEPTH_STEPS }, (_, step) => [1, 2].map(n => depthStyle(step, n)));
 
 // Built once and shared: every orb uses the same shape.
 let geodesic;
@@ -58,8 +75,7 @@ export default function KleosOrb({ size = 340, state = 'idle', analyser = null }
         const canvas = canvasRef.current;
         const wrap = wrapRef.current;
         const ctx = canvas.getContext('2d');
-        const { verts: geoVerts, edges } = getGeodesic();
-        const geoEdges = edges.map(e => ({ ...e })); // each orb sorts its own copy
+        const { verts: geoVerts, edges: geoEdges } = getGeodesic();
 
         let W, H, cx, cy, SPHERE_R;
 
@@ -151,16 +167,20 @@ export default function KleosOrb({ size = 340, state = 'idle', analyser = null }
 
             ctx.globalCompositeOperation = 'source-over';
             const projected = geoVerts.map(v => project(v, rotY, 0.28));
-            // Sorted in place: the order barely changes between frames, so each sort is cheap.
-            for (const e of geoEdges) e.z = (projected[e.a][2] + projected[e.b][2]) / 2;
-            geoEdges.sort((a, b) => a.z - b.z);
-            for (const e of geoEdges) {
-                const pa = projected[e.a], pb = projected[e.b];
-                const depthFade = (e.z + 1) / 2;
-                ctx.beginPath(); ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]);
-                ctx.strokeStyle = warmColor(depthFade, 0.1 + 0.6 * depthFade);
-                ctx.lineWidth = 0.5 + depthFade * 0.8; ctx.stroke();
+            const batches = DEPTH_STYLES.map(() => [null, null]);
+            for (const { a, b, layers } of geoEdges) {
+                const pa = projected[a], pb = projected[b];
+                const depth = ((pa[2] + pb[2]) / 2 + 1) / 2;
+                const step = Math.max(0, Math.min(DEPTH_STEPS - 1, Math.floor(depth * DEPTH_STEPS)));
+                const path = (batches[step][layers - 1] ??= new Path2D());
+                path.moveTo(pa[0], pa[1]); path.lineTo(pb[0], pb[1]);
             }
+            batches.forEach((batch, step) => batch.forEach((path, i) => {
+                if (!path) return;
+                ctx.strokeStyle = DEPTH_STYLES[step][i].color;
+                ctx.lineWidth = DEPTH_STYLES[step][i].width;
+                ctx.stroke(path);
+            }));
 
             ctx.globalCompositeOperation = 'screen';
             const ringRadius = SPHERE_R * (1 + bass * 0.12);
