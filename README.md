@@ -1,5 +1,7 @@
 # Kleos
 
+[![CI](https://github.com/ja302324/Kleos/actions/workflows/ci.yml/badge.svg)](https://github.com/ja302324/Kleos/actions/workflows/ci.yml)
+
 > *From the Greek word for glory achieved through great deeds — inspired by the biblical Paraclete, the helper and advocate.*
 
 Kleos is an AI-powered design companion. Describe your creative vision, and Kleos finds the inspiration, suggests design directions, and helps you create.
@@ -41,10 +43,13 @@ kleos/
 │   │   ├── services/     # API service layer (kleosApi.js)
 │   │   └── supabaseClient.js
 │   └── ...
-└── backend/              # FastAPI backend
-    ├── main.py           # API routes
-    ├── requirements.txt
-    └── .env              # API keys (not committed)
+├── backend/              # FastAPI backend
+│   ├── main.py           # API routes
+│   ├── tests/
+│   ├── requirements.txt
+│   └── .env              # API keys (not committed)
+├── supabase/             # Local Supabase config and migrations
+└── docs/CI.md            # What CI checks and how to run it
 ```
 
 ---
@@ -52,8 +57,8 @@ kleos/
 ## Getting Started
 
 ### Prerequisites
-- Node.js 18+
-- Python 3.9+
+- Node.js 22+
+- Python 3.12+
 - Supabase account
 - Anthropic API key
 - Unsplash developer account
@@ -66,12 +71,8 @@ npm install
 npm run dev
 ```
 
-Create a `.env.local` file in `design-companion/`:
-
-```
-VITE_SUPABASE_URL=your_supabase_url
-VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
-```
+Copy `design-companion/.env.example` to `.env.local` and fill it in. `VITE_API_URL` is the address
+of the deployed backend; leave it empty to use the local one.
 
 ### Backend
 
@@ -83,12 +84,17 @@ pip install -r requirements.txt
 uvicorn main:app --reload
 ```
 
-Create a `.env` file in `backend/`:
+Copy `backend/.env.example` to `.env` and fill it in. When deployed, set `ALLOWED_ORIGINS` to the
+address of the site.
 
+### Checks
+
+```bash
+cd design-companion && npm run lint && npm test && npm run build && npm run size
+cd backend && pip install -r requirements-dev.txt && ruff check . && pytest
 ```
-ANTHROPIC_API_KEY=your_anthropic_key
-UNSPLASH_ACCESS_KEY=your_unsplash_key
-```
+
+See [docs/CI.md](docs/CI.md) for the full pipeline.
 
 ---
 

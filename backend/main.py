@@ -1,29 +1,44 @@
+import asyncio
+import base64
+import json
+import os
+import re
+import time
+from contextlib import asynccontextmanager
+
+import anthropic
+import httpx
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-import anthropic
-import asyncio
-import httpx
-import base64
-import json
-import re
-import os
-import time
-from dotenv import load_dotenv
 
 load_dotenv()
 
-app = FastAPI()
+DEFAULT_ORIGINS = "http://localhost:5173,http://localhost:5174,http://127.0.0.1:5173,http://127.0.0.1:5174"
+ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", DEFAULT_ORIGINS).split(",") if o.strip()]
+
+# One pooled client for every outside API, so repeat calls reuse open connections.
+http_client = httpx.AsyncClient(timeout=15.0)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    await http_client.aclose()
+
+
+app = FastAPI(lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:5174", "http://127.0.0.1:5173", "http://127.0.0.1:5174"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "Accept"],
 )
 
-anthropic_client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+anthropic_client = anthropic.AsyncAnthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
 UNSPLASH_KEY = os.getenv("UNSPLASH_ACCESS_KEY")
 PINTEREST_APP_ID = os.getenv("PINTEREST_APP_ID")
 PINTEREST_APP_SECRET = os.getenv("PINTEREST_APP_SECRET")
@@ -42,20 +57,20 @@ async def get_pinterest_token():
         return None
     if _pinterest_token and time.time() < _pinterest_token_expiry - 60:
         return _pinterest_token
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.post(
-            "https://api.pinterest.com/v5/oauth/token",
-            data={"grant_type": "client_credentials"},
-            auth=(PINTEREST_APP_ID, PINTEREST_APP_SECRET),
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        if resp.status_code != 200:
-            print(f"Pinterest auth error {resp.status_code}: {resp.text}")
-            return None
-        body = resp.json()
-        _pinterest_token = body.get("access_token")
-        _pinterest_token_expiry = time.time() + body.get("expires_in", 2592000)
-        return _pinterest_token
+    resp = await http_client.post(
+        "https://api.pinterest.com/v5/oauth/token",
+        data={"grant_type": "client_credentials"},
+        auth=(PINTEREST_APP_ID, PINTEREST_APP_SECRET),
+        timeout=10.0,
+    )
+    if resp.status_code != 200:
+        print(f"Pinterest auth error {resp.status_code}: {resp.text}")
+        return None
+    body = resp.json()
+    _pinterest_token = body.get("access_token")
+    _pinterest_token_expiry = time.time() + body.get("expires_in", 2592000)
+    return _pinterest_token
+
 
 KLEOS_SYSTEM_PROMPT = """You are Kleos, a confident and concise AI design companion — like Jarvis but for designers.
 You help designers with creative briefs, visual direction, color palettes, typography, and design strategy.
@@ -125,10 +140,9 @@ Return ONLY valid JSON (no markdown, no extra text) in this exact structure:
 
 async def fetch_colormind_palette() -> list:
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post("http://colormind.io/api/", json={"model": "default"})
-            if resp.status_code == 200:
-                return [f"#{r:02x}{g:02x}{b:02x}" for r, g, b in resp.json().get("result", [])]
+        resp = await http_client.post("http://colormind.io/api/", json={"model": "default"}, timeout=10.0)
+        if resp.status_code == 200:
+            return [f"#{r:02x}{g:02x}{b:02x}" for r, g, b in resp.json().get("result", [])]
     except Exception as e:
         print(f"Colormind error: {e}")
     return []
@@ -136,10 +150,10 @@ async def fetch_colormind_palette() -> list:
 
 async def enrich_color(hex_code: str) -> dict:
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            resp = await client.get(f"https://www.thecolorapi.com/id?hex={hex_code.lstrip('#')}")
-            data = resp.json()
-            return {"name": data["name"]["value"], "hex": hex_code}
+        resp = await http_client.get(
+            "https://www.thecolorapi.com/id", params={"hex": hex_code.lstrip("#")}, timeout=8.0
+        )
+        return {"name": resp.json()["name"]["value"], "hex": hex_code}
     except Exception as e:
         print(f"Color API error for {hex_code}: {e}")
     return {"name": "", "hex": hex_code}
@@ -150,47 +164,118 @@ async def fetch_pexels_images(keywords: list) -> list:
         return []
     query = " ".join(keywords[:3])
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(
-                "https://api.pexels.com/v1/search",
-                params={"query": query, "per_page": 9, "orientation": "landscape"},
-                headers={"Authorization": PEXELS_KEY},
-            )
-            return [
-                {
-                    "url": p["src"]["medium"],
-                    "thumb": p["src"]["small"],
-                    "full": p["src"]["large2x"],
-                    "credit": p["photographer"],
-                    "credit_url": p["photographer_url"],
-                    "link": p["url"],
-                    "platform": "Pexels",
-                }
-                for p in resp.json().get("photos", [])
-            ]
+        resp = await http_client.get(
+            "https://api.pexels.com/v1/search",
+            params={"query": query, "per_page": 9, "orientation": "landscape"},
+            headers={"Authorization": PEXELS_KEY},
+        )
+        return [
+            {
+                "url": p["src"]["medium"],
+                "thumb": p["src"]["small"],
+                "full": p["src"]["large2x"],
+                "credit": p["photographer"],
+                "credit_url": p["photographer_url"],
+                "link": p["url"],
+                "platform": "Pexels",
+            }
+            for p in resp.json().get("photos", [])
+        ]
     except Exception as e:
         print(f"Pexels error: {e}")
     return []
 
 
+async def fetch_pinterest_images(query: str, token: str) -> list:
+    images = []
+    try:
+        resp = await http_client.get(
+            "https://api.pinterest.com/v5/search/partner/pins",
+            params={"term": query, "country_code": "US", "limit": 3},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        for pin in resp.json().get("items", []):
+            sizes = pin.get("media", {}).get("images", {})
+            thumb_url = sizes.get("400x300", {}).get("url") or sizes.get("150x150", {}).get("url")
+            if not thumb_url:
+                continue
+            username = pin.get("board_owner", {}).get("username", "")
+            images.append({
+                "url": sizes.get("1200x", {}).get("url") or thumb_url,
+                "thumb": thumb_url,
+                "title": pin.get("title") or pin.get("description", ""),
+                "credit": username or "Unknown",
+                "credit_url": f"https://www.pinterest.com/{username}/",
+                "link": f"https://www.pinterest.com/pin/{pin.get('id', '')}/",
+                "platform": "Pinterest",
+            })
+    except Exception as e:
+        print(f"Pinterest error: {e}")
+    return images
+
+
+async def fetch_unsplash_images(query: str, count: int) -> list:
+    try:
+        resp = await http_client.get(
+            "https://api.unsplash.com/search/photos",
+            params={"query": query, "per_page": count, "orientation": "landscape"},
+            headers={"Authorization": f"Client-ID {UNSPLASH_KEY}"},
+        )
+        return [
+            {
+                "url": photo["urls"]["regular"],
+                "thumb": photo["urls"]["thumb"],
+                "title": photo.get("description") or photo.get("alt_description", ""),
+                "credit": photo["user"]["name"],
+                "credit_url": photo["user"]["links"]["html"],
+                "link": photo["links"]["html"],
+                "platform": "Unsplash",
+            }
+            for photo in resp.json().get("results", [])
+        ]
+    except Exception as e:
+        print(f"Unsplash error: {e}")
+    return []
+
+
+async def fetch_direction_images(query: str, pinterest_token: str | None) -> list:
+    """Pinterest first when credentials are set, then Unsplash up to 4 images."""
+    images = await fetch_pinterest_images(query, pinterest_token) if pinterest_token else []
+    remaining = 4 - len(images)
+    if remaining > 0 and UNSPLASH_KEY:
+        images += await fetch_unsplash_images(query, remaining)
+    return images
+
+
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 
-async def synthesize(text: str) -> str:
+async def synthesize(text: str) -> str | None:
     """Call ElevenLabs and return base64 MP3."""
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        response = await client.post(
-            f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}",
-            headers={"xi-api-key": ELEVENLABS_API_KEY, "Content-Type": "application/json"},
-            json={
-                "text": text,
-                "model_id": "eleven_turbo_v2_5",
-                "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
-            },
-        )
-        if response.status_code != 200:
-            print(f"ElevenLabs error {response.status_code}: {response.text}")
-            return None
-        return base64.b64encode(response.content).decode()
+    response = await http_client.post(
+        f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}",
+        headers={"xi-api-key": ELEVENLABS_API_KEY, "Content-Type": "application/json"},
+        json={
+            "text": text,
+            "model_id": "eleven_turbo_v2_5",
+            "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+        },
+    )
+    if response.status_code != 200:
+        print(f"ElevenLabs error {response.status_code}: {response.text}")
+        return None
+    return base64.b64encode(response.content).decode()
+
+
+def parse_model_json(raw: str) -> dict:
+    """Parse the model's JSON reply, with or without a ``` fence around it."""
+    raw = raw.strip()
+    if raw.startswith("```"):
+        raw = raw.split("```")[1].removeprefix("json")
+    try:
+        return json.loads(raw.strip())
+    except json.JSONDecodeError as e:
+        print(f"Model returned invalid JSON: {e}")
+        raise HTTPException(status_code=502, detail="Could not read the creative direction. Try again.") from e
 
 
 def detect_route(text: str):
@@ -217,8 +302,14 @@ async def voice_handler(ws: WebSocket):
 
     try:
         while True:
-            raw = await ws.receive_text()
-            message = json.loads(raw)
+            frame = await ws.receive()
+            if frame["type"] == "websocket.disconnect":
+                break
+            # The browser also streams raw microphone audio as binary frames.
+            # Nothing transcribes it yet, so skip it instead of dropping the connection.
+            if frame.get("text") is None:
+                continue
+            message = json.loads(frame["text"])
 
             if message.get("type") == "ready":
                 # User has interacted — safe to play audio now
@@ -252,15 +343,15 @@ async def voice_handler(ws: WebSocket):
 
             conversation_history.append({"role": "user", "content": transcript})
 
-            # Keep last 10 turns to avoid token bloat
-            recent = conversation_history[-10:]
+            # Keep the last 9 messages: enough context, and it always starts with a user turn
+            del conversation_history[:-9]
 
             try:
-                result = anthropic_client.messages.create(
+                result = await anthropic_client.messages.create(
                     model="claude-haiku-4-5-20251001",
                     max_tokens=150,
                     system=KLEOS_SYSTEM_PROMPT,
-                    messages=recent,
+                    messages=conversation_history,
                 )
                 reply = result.content[0].text.strip()
             except Exception as e:
@@ -303,36 +394,26 @@ async def voice_handler(ws: WebSocket):
 async def design_brief(request: DesignBriefRequest):
     prompt = f"Project Type: {request.project_type}\nBrief: {request.brief}" if request.project_type else f"Brief: {request.brief}"
 
-    result = anthropic_client.messages.create(
+    result = await anthropic_client.messages.create(
         model="claude-opus-4-6",
         max_tokens=2048,
         system=CREATIVE_DIRECTOR_PROMPT,
         messages=[{"role": "user", "content": prompt}],
     )
 
-    raw = result.content[0].text.strip()
-    if raw.startswith("```"):
-        raw = raw.split("```")[1]
-        if raw.startswith("json"):
-            raw = raw[4:]
-    mood_board = json.loads(raw.strip())
+    mood_board = parse_model_json(result.content[0].text)
 
     palette = mood_board.get("color_palette", [])
     keywords = mood_board.get("design_keywords", [])
 
     # All external calls in parallel
-    results = await asyncio.gather(
+    mood_board["colormind_palette"], mood_board["images"], *enriched = await asyncio.gather(
         fetch_colormind_palette(),
         fetch_pexels_images(keywords),
         *[enrich_color(c["hex"]) for c in palette],
     )
-
-    mood_board["colormind_palette"] = results[0]
-    mood_board["images"] = results[1]
-    enriched = results[2:]
-    for i, color in enumerate(palette):
-        if i < len(enriched):
-            color["name"] = enriched[i].get("name", "")
+    for color, info in zip(palette, enriched, strict=True):
+        color["name"] = info["name"]
 
     return mood_board
 
@@ -341,7 +422,7 @@ async def design_brief(request: DesignBriefRequest):
 
 @app.post("/api/brief")
 async def generate_brief(request: BriefRequest):
-    message = anthropic_client.messages.create(
+    message = await anthropic_client.messages.create(
         model="claude-opus-4-6",
         max_tokens=1024,
         messages=[{
@@ -369,71 +450,13 @@ Format your response as JSON like this:
         }]
     )
 
-    raw = message.content[0].text.strip()
-    if raw.startswith("```"):
-        raw = raw.split("```")[1]
-        if raw.startswith("json"):
-            raw = raw[4:]
-    directions = json.loads(raw.strip())
+    directions = parse_model_json(message.content[0].text)
 
-    async with httpx.AsyncClient() as client:
-        for direction in directions["directions"]:
-            query = " ".join(direction["keywords"])
-            images = []
-
-            # Pinterest — design inspiration (preferred when credentials are set)
-            pinterest_token = await get_pinterest_token()
-            if pinterest_token:
-                try:
-                    pins_resp = await client.get(
-                        "https://api.pinterest.com/v5/search/partner/pins",
-                        params={"term": query, "country_code": "US", "limit": 3},
-                        headers={"Authorization": f"Bearer {pinterest_token}"},
-                    )
-                    for pin in pins_resp.json().get("items", []):
-                        media = pin.get("media", {})
-                        img_sizes = media.get("images", {})
-                        thumb_url = (
-                            img_sizes.get("400x300", {}).get("url")
-                            or img_sizes.get("150x150", {}).get("url")
-                        )
-                        full_url = img_sizes.get("1200x", {}).get("url") or thumb_url
-                        creator = pin.get("board_owner", {})
-                        if thumb_url:
-                            images.append({
-                                "url": full_url,
-                                "thumb": thumb_url,
-                                "title": pin.get("title") or pin.get("description", ""),
-                                "credit": creator.get("username", "Unknown"),
-                                "credit_url": f"https://www.pinterest.com/{creator.get('username', '')}/",
-                                "link": f"https://www.pinterest.com/pin/{pin.get('id', '')}/",
-                                "platform": "Pinterest",
-                            })
-                except Exception as e:
-                    print(f"Pinterest error: {e}")
-
-            # Unsplash — fill remaining slots (up to 4 total)
-            remaining = 4 - len(images)
-            if remaining > 0 and UNSPLASH_KEY:
-                try:
-                    uns = await client.get(
-                        "https://api.unsplash.com/search/photos",
-                        params={"query": query, "per_page": remaining, "orientation": "landscape"},
-                        headers={"Authorization": f"Client-ID {UNSPLASH_KEY}"},
-                    )
-                    for photo in uns.json().get("results", []):
-                        images.append({
-                            "url": photo["urls"]["regular"],
-                            "thumb": photo["urls"]["thumb"],
-                            "title": photo.get("description") or photo.get("alt_description", ""),
-                            "credit": photo["user"]["name"],
-                            "credit_url": photo["user"]["links"]["html"],
-                            "link": photo["links"]["html"],
-                            "platform": "Unsplash",
-                        })
-                except Exception as e:
-                    print(f"Unsplash error: {e}")
-
-            direction["images"] = images
+    pinterest_token = await get_pinterest_token()
+    image_sets = await asyncio.gather(
+        *[fetch_direction_images(" ".join(d["keywords"]), pinterest_token) for d in directions["directions"]]
+    )
+    for direction, images in zip(directions["directions"], image_sets, strict=True):
+        direction["images"] = images
 
     return directions

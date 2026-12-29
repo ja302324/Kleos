@@ -1,6 +1,6 @@
 @font-face {
   font-family: 'Varoste';
-  src: url('./assets/fonts/Varoste.ttf') format('truetype');
+  src: url('./assets/fonts/Varoste.woff2') format('woff2');
   font-weight: normal;
   font-style: normal;
   font-display: swap;
