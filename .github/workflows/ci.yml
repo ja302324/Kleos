@@ -90,6 +90,10 @@ jobs:
                 select count(*) into n from pg_tables where schemaname = 'public' and not rowsecurity;
                 if n > 0 then raise exception '% public table(s) without row-level security', n; end if;
               end \$\$;"
+      - name: People can only reach their own rows
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db --format '{{.Names}}' | head -1)" \
+            psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q < supabase/tests/access.sql
       - name: Point the app at the local Supabase
         run: |
           supabase status -o env > "$RUNNER_TEMP/supabase.env"
