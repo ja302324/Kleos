@@ -9,7 +9,7 @@ it touches is a throwaway local Supabase started inside the GitHub runner.
 | Frontend | ESLint, unit tests, known vulnerabilities, production build, bundle size | any error; coverage under 85% on the API, Supabase and sign-in code; a high-severity vulnerability; JavaScript, CSS or fonts over the budgets in `design-companion/scripts/bundle-budget.mjs` |
 | Backend | Ruff, pytest, known vulnerabilities | any error; coverage under 85%; a known vulnerability |
 | Database and pages | Starts an empty Supabase, applies `supabase/migrations`, then drives the real app in Chromium: sign up, sign in, load the profile, sign out, and every page and dashboard section | a migration fails, a public table lacks row-level security, or any step breaks |
-| Performance | Lighthouse on the landing and sign-in pages, 3 runs each on a throttled phone profile, judged on the worst run | anything over the budgets in `design-companion/lighthouserc.json` |
+| Performance | Lighthouse on the landing and sign-in pages, 5 runs each on a throttled phone profile, judged on the median run | anything over the budgets in `design-companion/lighthouserc.json` |
 | CI passed | One summary check for branch protection | any job above did not succeed |
 
 ## Database
